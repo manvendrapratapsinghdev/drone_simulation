@@ -1,0 +1,9 @@
+{
+  "name": "pn-guidance-sim",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Proportional Navigation interceptor simulation — Three.js",
+  "scripts": {
+    "start": "npx serve ."
+  }
+}

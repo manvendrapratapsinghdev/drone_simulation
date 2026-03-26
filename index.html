@@ -1,0 +1,712 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>PN Guidance — Drone Interceptor</title>
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; }
+  body { background:#000; overflow:hidden; font-family:'Courier New',monospace; }
+  canvas { display:block; }
+
+  /* HUD */
+  #hud { position:absolute; top:14px; left:14px; color:#00ff88;
+    font-size:12px; line-height:2; pointer-events:none; }
+  .lbl { color:#007744; }
+  .val { color:#00ff88; text-shadow:0 0 6px #00cc66; }
+  .val.alert { color:#ff4400 !important; text-shadow:0 0 6px #ff2200 !important; }
+
+  /* Settings */
+  #settings { position:absolute; top:14px; right:14px;
+    background:rgba(0,10,20,.88); border:1px solid #004422;
+    padding:14px 16px; width:240px; font-size:12px; color:#00cc66; z-index:10; }
+  #settings h3 { font-size:11px; letter-spacing:3px; color:#00ff88;
+    text-transform:uppercase; margin-bottom:10px;
+    border-bottom:1px solid #003322; padding-bottom:6px; }
+  .row { display:flex; justify-content:space-between; align-items:center; margin-bottom:8px; }
+  .row label { color:#007744; font-size:11px; }
+  .rval { color:#00ff88; font-size:11px; min-width:30px; text-align:right; }
+  input[type=range] { -webkit-appearance:none; width:100px; height:3px;
+    background:#003322; outline:none; border-radius:2px; }
+  input[type=range]::-webkit-slider-thumb { -webkit-appearance:none;
+    width:12px; height:12px; border-radius:50%; background:#00ff88;
+    cursor:pointer; box-shadow:0 0 6px #00ff88; }
+  select { background:#001a0d; border:1px solid #004422; color:#00ff88;
+    font-family:'Courier New',monospace; font-size:11px;
+    padding:2px 6px; cursor:pointer; }
+  hr.div { border:none; border-top:1px solid #002211; margin:8px 0; }
+
+  /* Legend */
+  #legend { position:absolute; top:300px; right:14px; font-size:11px;
+    line-height:2; text-align:right; pointer-events:none; }
+  .sw { display:inline-block; width:9px; height:9px; border-radius:50%;
+    vertical-align:middle; margin-right:4px; }
+
+  /* Banner */
+  #banner { position:absolute; top:50%; left:50%;
+    transform:translate(-50%,-50%); font-size:32px; font-weight:bold;
+    letter-spacing:3px; display:none; text-align:center; pointer-events:none; }
+
+  /* Formula */
+  #formula { position:absolute; bottom:68px; left:50%;
+    transform:translateX(-50%); color:#223344; font-size:11px;
+    letter-spacing:2px; pointer-events:none; white-space:nowrap; }
+
+  /* Launch button */
+  #btnwrap { position:absolute; bottom:18px; left:50%; transform:translateX(-50%); }
+  #btnLaunch { background:transparent; border:1px solid #00ff88; color:#00ff88;
+    font-family:'Courier New',monospace; font-size:13px; padding:9px 28px;
+    cursor:pointer; letter-spacing:2px; text-shadow:0 0 6px #00ff88;
+    box-shadow:0 0 10px rgba(0,255,136,.3); }
+  #btnLaunch:hover { background:rgba(0,255,136,.12); }
+
+  /* ── Scanlines overlay ── */
+  #scanlines {
+    position:fixed; inset:0; pointer-events:none; z-index:99;
+    background: repeating-linear-gradient(
+      to bottom,
+      transparent 0px,
+      transparent 1px,
+      rgba(0,0,0,0.28) 1px,
+      rgba(0,0,0,0.28) 2px
+    );
+  }
+  /* Fast vertical scan beam */
+  #scanlines::after {
+    content:'';
+    position:absolute; left:0; right:0;
+    height:8%;
+    background: linear-gradient(
+      to bottom,
+      transparent 0%,
+      rgba(0,255,136,0.06) 35%,
+      rgba(0,255,136,0.13) 50%,
+      rgba(0,255,136,0.06) 65%,
+      transparent 100%
+    );
+    animation: scan 1.6s linear infinite;
+  }
+  @keyframes scan {
+    from { top: -8%; }
+    to   { top: 108%; }
+  }
+  /* Corner vignette */
+  #scanlines::before {
+    content:'';
+    position:absolute; inset:0;
+    background: radial-gradient(ellipse at center,
+      transparent 60%,
+      rgba(0,0,0,0.55) 100%
+    );
+  }
+</style>
+</head>
+<body>
+
+<!-- Scanlines + vignette overlay -->
+<div id="scanlines"></div>
+
+<!-- HUD -->
+<div id="hud">
+  <div><span class="lbl">MODE ........... </span><span class="val">PROPORTIONAL NAVIGATION</span></div>
+  <div><span class="lbl">N (NAV CONST) .. </span><span id="hudN"   class="val">4.0</span></div>
+  <div><span class="lbl">DRONES ......... </span><span id="hudD"   class="val">1</span></div>
+  <div><span class="lbl">MISSILES ....... </span><span id="hudM"   class="val">1</span></div>
+  <div><span class="lbl">DISTANCE ....... </span><span id="hudDist" class="val">--</span></div>
+  <div><span class="lbl">LOS RATE ....... </span><span id="hudLos"  class="val">-- rad/s</span></div>
+  <div><span class="lbl">ELAPSED ........ </span><span id="hudTime" class="val">0.0 s</span></div>
+  <div><span class="lbl">HITS / DRONES .. </span><span id="hudScore" class="val">0 / 1</span></div>
+  <div><span class="lbl">STATUS ......... </span><span id="hudStat"  class="val">READY</span></div>
+</div>
+
+<!-- Settings -->
+<div id="settings">
+  <h3>⚙ Simulation Settings</h3>
+
+  <div class="row">
+    <label>DRONE SPEED</label>
+    <input type="range" id="sDroneSpd" min="3" max="18" step="1" value="7">
+    <span class="rval" id="vDroneSpd">7</span>
+  </div>
+  <div class="row">
+    <label>DRONE PATTERN</label>
+    <select id="sDronePat">
+      <option value="zigzag">ZIG-ZAG</option>
+      <option value="circle">CIRCLE</option>
+      <option value="straight">STRAIGHT</option>
+      <option value="random">RANDOM</option>
+    </select>
+  </div>
+  <div class="row">
+    <label>DRONE ALTITUDE</label>
+    <input type="range" id="sDroneAlt" min="5" max="20" step="1" value="10">
+    <span class="rval" id="vDroneAlt">10</span>
+  </div>
+  <hr class="div">
+  <div class="row">
+    <label>DRONES / MISSILES</label>
+    <input type="range" id="sDrones" min="1" max="4" step="1" value="1">
+    <span class="rval" id="vDrones">1</span>
+  </div>
+  <div class="row">
+    <label>MISSILE SPEED</label>
+    <input type="range" id="sMissSpd" min="10" max="40" step="2" value="20">
+    <span class="rval" id="vMissSpd">20</span>
+  </div>
+  <div class="row">
+    <label>NAV CONSTANT N</label>
+    <input type="range" id="sNavN" min="2" max="7" step="0.5" value="4">
+    <span class="rval" id="vNavN">4.0</span>
+  </div>
+  <hr class="div">
+  <div class="row">
+    <label>SIM SPEED</label>
+    <input type="range" id="sSimSpd" min="0.1" max="3" step="0.1" value="1">
+    <span class="rval" id="vSimSpd">1.0×</span>
+  </div>
+</div>
+
+<!-- Legend -->
+<div id="legend">
+  <div><span class="sw" style="background:#ff3300"></span><span style="color:#ff3300">DRONES</span></div>
+  <div><span class="sw" style="background:#00ff44"></span><span style="color:#00ff44">MISSILES</span></div>
+  <div><span style="color:#dddd00;font-size:11px;">── LOS</span></div>
+</div>
+
+<!-- Result banner -->
+<div id="banner"></div>
+
+<!-- Formula -->
+<div id="formula">n<sub>c</sub> = N · V<sub>r</sub> · λ̇ &nbsp;|&nbsp; drag to orbit · scroll to zoom</div>
+
+<!-- Launch button -->
+<div id="btnwrap">
+  <button id="btnLaunch">[ LAUNCH ]</button>
+</div>
+
+<!-- Three.js r128 — last version with full examples/js UMD support -->
+<script src="https://unpkg.com/three@0.128.0/build/three.min.js"></script>
+<script src="https://unpkg.com/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+<script>
+// ─────────────────────────────────────────────────────────────────────────────
+// Helpers to bind sliders
+function bindSlider(id, dispId, fmt) {
+  var el = document.getElementById(id);
+  var di = document.getElementById(dispId);
+  function upd() { di.textContent = fmt ? fmt(el.value) : el.value; }
+  el.addEventListener('input', upd);
+  upd();
+}
+bindSlider('sDroneSpd', 'vDroneSpd');
+bindSlider('sDroneAlt', 'vDroneAlt');
+bindSlider('sDrones', 'vDrones');
+bindSlider('sMissSpd',  'vMissSpd');
+bindSlider('sNavN',     'vNavN',    function(v){ return parseFloat(v).toFixed(1); });
+bindSlider('sSimSpd',   'vSimSpd',  function(v){ return parseFloat(v).toFixed(1)+'×'; });
+
+function getSettings() {
+  return {
+    droneSpd:  parseFloat(document.getElementById('sDroneSpd').value),
+    dronePat:  document.getElementById('sDronePat').value,
+    droneAlt:  parseFloat(document.getElementById('sDroneAlt').value),
+    drones:    parseInt(document.getElementById('sDrones').value),
+    missiles:  parseInt(document.getElementById('sDrones').value),
+    missSpd:   parseFloat(document.getElementById('sMissSpd').value),
+    navN:      parseFloat(document.getElementById('sNavN').value),
+    simSpd:    parseFloat(document.getElementById('sSimSpd').value),
+  };
+}
+
+// ─── Three.js setup ──────────────────────────────────────────────────────────
+var renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+document.body.appendChild(renderer.domElement);
+
+var scene = new THREE.Scene();
+scene.background = new THREE.Color(0x060912);
+scene.fog = new THREE.Fog(0x060912, 130, 280);
+
+var camera = new THREE.PerspectiveCamera(55, window.innerWidth/window.innerHeight, 0.1, 400);
+camera.position.set(40, 18, 45);
+camera.far = 600;
+camera.updateProjectionMatrix();
+
+var orbit = new THREE.OrbitControls(camera, renderer.domElement);
+orbit.target.set(0, 6, -8);
+orbit.enableDamping = true;
+orbit.dampingFactor = 0.06;
+orbit.update();
+
+window.addEventListener('resize', function() {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+
+// ─── Static scene ─────────────────────────────────────────────────────────────
+// Ground grid
+scene.add(new THREE.GridHelper(320, 110, 0x003322, 0x001a11));
+
+// XYZ Axes — placed at the launch pad (PLATFORM is 0,0,5)
+var axes = new THREE.AxesHelper(6);
+axes.position.set(-16, 0.05, -1);
+scene.add(axes);
+
+// Axis sprite labels
+function axisLabel(txt, color, pos) {
+  var c = document.createElement('canvas');
+  c.width = 64; c.height = 32;
+  var ctx = c.getContext('2d');
+  ctx.fillStyle = color;
+  ctx.font = 'bold 22px Courier New';
+  ctx.fillText(txt, 8, 24);
+  var sp = new THREE.Sprite(new THREE.SpriteMaterial({ map:new THREE.CanvasTexture(c), transparent:true }));
+  sp.scale.set(2.2, 1.1, 1);
+  sp.position.set(pos[0], pos[1], pos[2]);
+  scene.add(sp);
+}
+// Labels offset from pad origin (0,0,5)
+axisLabel('X','#ff4444',[ 7,  0.5,  5]);
+axisLabel('Y','#44ff44',[ 0,  7.5,  5]);
+axisLabel('Z','#4488ff',[ 0,  0.5, 12]);
+
+// ─── Launch platform ──────────────────────────────────────────────────────────
+var PLATFORM = new THREE.Vector3(0, 0, 5);
+var SLOTS = [
+  new THREE.Vector3(-6, 0.5, 0),
+  new THREE.Vector3(-2, 0.5, 0),
+  new THREE.Vector3( 2, 0.5, 0),
+  new THREE.Vector3( 6, 0.5, 0),
+];
+
+(function buildPlatform() {
+  var g = new THREE.Group();
+  // slab
+  var slab = new THREE.Mesh(new THREE.BoxGeometry(18,0.4,8), new THREE.MeshBasicMaterial({color:0x223322}));
+  slab.position.set(0,0.2,0);
+  g.add(slab);
+  var slabWf = new THREE.Mesh(new THREE.BoxGeometry(18,0.4,8), new THREE.MeshBasicMaterial({color:0x005522, wireframe:true}));
+  slabWf.position.set(0,0.2,0);
+  g.add(slabWf);
+  // corner lights
+  var lm = new THREE.MeshBasicMaterial({color:0x00ff88});
+  [[-8.5,0,-3.5],[8.5,0,-3.5],[-8.5,0,3.5],[8.5,0,3.5]].forEach(function(p){
+    var l = new THREE.Mesh(new THREE.SphereGeometry(0.15,6,4), lm);
+    l.position.set(p[0],0.5,p[1]);
+    g.add(l);
+  });
+  // launch tubes
+  SLOTS.forEach(function(off) {
+    var tube = new THREE.Mesh(new THREE.CylinderGeometry(0.28,0.32,1.2,8), new THREE.MeshBasicMaterial({color:0x334422}));
+    tube.position.set(off.x, 0.9, off.z);
+    g.add(tube);
+    var tubeWf = new THREE.Mesh(new THREE.CylinderGeometry(0.28,0.32,1.2,8), new THREE.MeshBasicMaterial({color:0x006633, wireframe:true}));
+    tubeWf.position.set(off.x, 0.9, off.z);
+    g.add(tubeWf);
+  });
+  g.position.copy(PLATFORM);
+  scene.add(g);
+})();
+
+// ─── Missile colours / trail settings ────────────────────────────────────────
+var MISSILE_COLORS = [0x00ff88, 0x00aaff, 0xffff00, 0xff88ff];
+var TRAIL_LEN = 300;
+
+// ─── Trail class ──────────────────────────────────────────────────────────────
+function Trail(color, maxPts) {
+  this.maxPts = maxPts;
+  this.pts    = [];
+  this.col    = new THREE.Color(color);
+  this.pos    = new Float32Array(maxPts * 3);
+  this.cols   = new Float32Array(maxPts * 3);
+
+  var geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(this.pos,  3));
+  geo.setAttribute('color',    new THREE.BufferAttribute(this.cols, 3));
+  this.line = new THREE.Line(geo, new THREE.LineBasicMaterial({
+    vertexColors: true, transparent: true, opacity: 0.85
+  }));
+  this.line.frustumCulled = false;
+  scene.add(this.line);
+}
+Trail.prototype.record = function(p) {
+  this.pts.push(p.clone());
+  if (this.pts.length > this.maxPts) this.pts.shift();
+};
+Trail.prototype.rebuild = function() {
+  var n = this.pts.length;
+  if (n < 2) return;
+  var r = this.col.r, g = this.col.g, b = this.col.b;
+  for (var i = 0; i < n; i++) {
+    var base = i * 3, t = i / (n-1), br = t*t;
+    this.pos[base]   = this.pts[i].x;
+    this.pos[base+1] = this.pts[i].y;
+    this.pos[base+2] = this.pts[i].z;
+    this.cols[base]   = Math.min(r + br*0.4, 1);
+    this.cols[base+1] = Math.min(g + br*0.4, 1);
+    this.cols[base+2] = Math.min(b + br*0.4, 1);
+  }
+  this.line.geometry.setDrawRange(0, n);
+  this.line.geometry.attributes.position.needsUpdate = true;
+  this.line.geometry.attributes.color.needsUpdate    = true;
+};
+Trail.prototype.reset = function() {
+  this.pts = [];
+  this.line.geometry.setDrawRange(0, 0);
+};
+Trail.prototype.remove = function() {
+  scene.remove(this.line);
+};
+
+// ─── Drone class ─────────────────────────────────────────────────────────────
+function Drone(startPos, cfg) {
+  this.start   = startPos.clone();
+  this.position = startPos.clone();
+  this.speed   = cfg.droneSpd;
+  this.alt     = cfg.droneAlt;
+  this.pattern = cfg.dronePat;
+  this.t       = 0;
+  this.rFx = 0.4 + Math.random()*0.5;
+  this.rFy = 0.5 + Math.random()*0.6;
+  this.rAx = 5   + Math.random()*6;
+
+  var mat  = new THREE.MeshBasicMaterial({color:0xff3300});
+  var rMat = new THREE.MeshBasicMaterial({color:0xff6600});
+  this.mesh = new THREE.Group();
+  this.mesh.add(new THREE.Mesh(new THREE.BoxGeometry(0.5,0.12,0.5), mat));
+  this.mesh.add(new THREE.Mesh(new THREE.BoxGeometry(2.2,0.07,0.12), mat));
+  this.mesh.add(new THREE.Mesh(new THREE.BoxGeometry(0.12,0.07,2.2), mat));
+  var rg = new THREE.SphereGeometry(0.18,6,4);
+  [[-1,0,0],[1,0,0],[0,0,-1],[0,0,1]].forEach(function(p){
+    var r = new THREE.Mesh(rg, rMat);
+    r.position.set(p[0],0,p[2]);
+    this.mesh.add(r);
+  }, this);
+  this.mesh.position.copy(this.position);
+  scene.add(this.mesh);
+}
+Drone.prototype.update = function(dt) {
+  this.t += dt;
+  var t = this.t;
+  this.position.z = this.start.z + this.speed * t;
+  switch (this.pattern) {
+    case 'zigzag':
+      this.position.x = Math.sin(t*0.55)*8;
+      this.position.y = this.alt + Math.cos(t*0.8)*2.5;
+      this.mesh.rotation.z = -Math.cos(t*0.55)*0.25;
+      this.mesh.rotation.x = -Math.sin(t*0.80)*0.10;
+      break;
+    case 'circle':
+      this.position.x = Math.cos(t*0.7)*7;
+      this.position.y = this.alt + Math.sin(t*0.7)*4;
+      this.mesh.rotation.z = -Math.sin(t*0.7)*0.35;
+      this.mesh.rotation.x = 0;
+      break;
+    case 'straight':
+      this.position.x = 0;
+      this.position.y = this.alt;
+      this.mesh.rotation.z = 0;
+      this.mesh.rotation.x = 0;
+      break;
+    case 'random':
+      this.position.x = Math.sin(t*this.rFx)*this.rAx;
+      this.position.y = this.alt + Math.sin(t*this.rFy)*3;
+      this.mesh.rotation.z = -Math.cos(t*this.rFx)*0.3;
+      this.mesh.rotation.x = -Math.sin(t*this.rFy)*0.12;
+      break;
+  }
+  this.mesh.position.copy(this.position);
+};
+Drone.prototype.dispose = function() {
+  scene.remove(this.mesh);
+};
+
+// ─── Interceptor class (Proportional Navigation) ─────────────────────────────
+//  n_c = N · Vr · λ̇
+function Interceptor(startPos, speed, navN, initialTarget) {
+  this.speed  = speed;
+  this.N      = navN;
+  this.losRateMag = 0;
+  this.position   = startPos.clone();
+
+  var dir = new THREE.Vector3().subVectors(initialTarget, startPos).normalize();
+  this.velocity = dir.multiplyScalar(speed);
+
+  this._prevLOS = new THREE.Vector3();
+  this._inited  = false;
+  this.active   = true;
+
+  var geo = new THREE.ConeGeometry(0.18, 1.1, 8);
+  var mat = new THREE.MeshBasicMaterial({color:0x00ff44});
+  this.mesh = new THREE.Mesh(geo, mat);
+  this.mesh.position.copy(this.position);
+  scene.add(this.mesh);
+}
+Interceptor.prototype.update = function(targetPos, dt) {
+  if (!this.active || dt < 1e-6) return;
+
+  var toTarget = new THREE.Vector3().subVectors(targetPos, this.position);
+  var dist = toTarget.length();
+  if (dist < 0.05) return;
+
+  var curLOS = toTarget.clone().divideScalar(dist);
+
+  if (!this._inited) {
+    this._prevLOS.copy(curLOS);
+    this._inited = true;
+    this.position.addScaledVector(this.velocity, dt);
+    this.mesh.position.copy(this.position);
+    return;
+  }
+
+  // LOS rate:  Δλ/Δt
+  var losRate = new THREE.Vector3().subVectors(curLOS, this._prevLOS).divideScalar(dt);
+  this.losRateMag = losRate.length();
+
+  // PN: velocity += N * Vr * λ̇ * dt
+  this.velocity.addScaledVector(losRate, this.N * this.speed * dt);
+  this.velocity.setLength(this.speed);
+
+  this.position.addScaledVector(this.velocity, dt);
+
+  // Orient cone nose along velocity
+  var yUp = new THREE.Vector3(0,1,0);
+  var dir = this.velocity.clone().normalize();
+  if (Math.abs(dir.dot(yUp)) < 0.9999) {
+    this.mesh.quaternion.setFromUnitVectors(yUp, dir);
+  } else if (dir.y < 0) {
+    this.mesh.quaternion.setFromAxisAngle(new THREE.Vector3(1,0,0), Math.PI);
+  } else {
+    this.mesh.quaternion.identity();
+  }
+  this.mesh.position.copy(this.position);
+
+  this._prevLOS.copy(curLOS);
+};
+Interceptor.prototype.dispose = function() {
+  scene.remove(this.mesh);
+};
+
+// ─── LOS line helpers ─────────────────────────────────────────────────────────
+function makeLosLine() {
+  var geo = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3()]);
+  var mat = new THREE.LineBasicMaterial({color:0xdddd00, transparent:true, opacity:0.35});
+  var ln  = new THREE.Line(geo, mat);
+  scene.add(ln);
+  return { geo:geo, ln:ln };
+}
+
+// ─── Explosion FX ─────────────────────────────────────────────────────────────
+function explode(pos) {
+  var mat  = new THREE.MeshBasicMaterial({color:0xff6600, transparent:true, opacity:1});
+  var mesh = new THREE.Mesh(new THREE.SphereGeometry(0.3,8,8), mat);
+  mesh.position.copy(pos);
+  scene.add(mesh);
+  var t = 0;
+  (function grow(){
+    t += 0.04;
+    mesh.scale.setScalar(1 + t*16);
+    mat.opacity = Math.max(0, 1 - t);
+    if (t < 1) requestAnimationFrame(grow);
+    else scene.remove(mesh);
+  })();
+}
+
+// ─── Simulation state ─────────────────────────────────────────────────────────
+var DRONE_START = new THREE.Vector3(0, 18, -80);
+var HIT_RADIUS  = 1.1;
+var MISS_Z      = 20;
+// X offsets for multiple drones so they spread out across the sky
+var DRONE_X_OFFSETS = [-12, 12, -6, 6];
+
+var drones       = [];   // array of Drone
+var missiles     = [];
+var losLines     = [];
+var droneTrails  = [];
+var missTrails   = [];
+var simRunning   = false;
+var elapsed      = 0;
+var hits         = 0;
+var totalDrones  = 1;
+var totalM       = 1;
+
+// HUD refs
+var eN    = document.getElementById('hudN');
+var eD    = document.getElementById('hudD');
+var eM    = document.getElementById('hudM');
+var eDist = document.getElementById('hudDist');
+var eLos  = document.getElementById('hudLos');
+var eTime = document.getElementById('hudTime');
+var eStat = document.getElementById('hudStat');
+var eScor = document.getElementById('hudScore');
+var eBann = document.getElementById('banner');
+
+// ─── Launch ───────────────────────────────────────────────────────────────────
+function launch() {
+  // Teardown
+  drones.forEach(function(d){ d.dispose(); });
+  drones = [];
+  missiles.forEach(function(m){ m.dispose(); });
+  missiles = [];
+  losLines.forEach(function(l){ scene.remove(l.ln); });
+  losLines = [];
+  droneTrails.forEach(function(t){ t.remove(); });
+  droneTrails = [];
+  missTrails.forEach(function(t){ t.remove(); });
+  missTrails = [];
+
+  var cfg = getSettings();
+  totalDrones = cfg.drones;
+  totalM      = cfg.missiles;
+  hits        = 0;
+
+  // Spawn drones — spread across sky with different X offsets and timing offsets
+  for (var di = 0; di < cfg.drones; di++) {
+    var xOff = cfg.drones > 1 ? DRONE_X_OFFSETS[di % DRONE_X_OFFSETS.length] : 0;
+    var startPos = new THREE.Vector3(xOff, DRONE_START.y, DRONE_START.z);
+    var d = new Drone(startPos, cfg);
+    d.t = di * 1.2;   // stagger phase so patterns don't overlap
+    d.active = true;
+    drones.push(d);
+    droneTrails.push(new Trail(0xff3300, TRAIL_LEN));
+  }
+
+  // Spawn missiles — each aims at the closest drone initially
+  for (var mi = 0; mi < cfg.missiles; mi++) {
+    var slot     = SLOTS[mi] || SLOTS[3];
+    var launchPt = new THREE.Vector3(
+      PLATFORM.x + slot.x,
+      PLATFORM.y + slot.y,
+      PLATFORM.z + slot.z
+    );
+    // Initial aim: own assigned drone
+    var aimTarget = drones[mi].position;
+    var interceptor = new Interceptor(launchPt, cfg.missSpd, cfg.navN, aimTarget);
+    interceptor.targetIdx = mi;   // permanently bound to drone[mi]
+    missiles.push(interceptor);
+    missTrails.push(new Trail(MISSILE_COLORS[mi % MISSILE_COLORS.length], TRAIL_LEN));
+    losLines.push(makeLosLine());
+  }
+
+  // Update HUD header
+  eN.textContent    = cfg.navN.toFixed(1);
+  eD.textContent    = cfg.drones;
+  eM.textContent    = cfg.missiles;
+  eScor.textContent = '0 / ' + cfg.drones;
+  eBann.style.display = 'none';
+  eStat.textContent   = 'TRACKING';
+  eStat.classList.remove('alert');
+  eDist.textContent   = '--';
+  eLos.textContent    = '-- rad/s';
+  eTime.textContent   = '0.0 s';
+
+  simRunning = true;
+  elapsed    = 0;
+}
+
+function endSim(success) {
+  if (!simRunning) return;
+  simRunning = false;
+  if (success) {
+    eStat.textContent   = 'ALL DESTROYED';
+    eStat.classList.add('alert');
+    eBann.textContent   = 'ALL TARGETS DESTROYED';
+    eBann.style.color       = '#ff6600';
+    eBann.style.textShadow  = '0 0 28px #ff4400';
+  } else if (hits > 0) {
+    eStat.textContent   = 'PARTIAL HIT';
+    eStat.classList.add('alert');
+    eBann.textContent   = hits + ' / ' + totalDrones + ' DESTROYED';
+    eBann.style.color       = '#ffaa00';
+    eBann.style.textShadow  = '0 0 28px #ff8800';
+  } else {
+    eStat.textContent   = 'FAILED — MISS';
+    eStat.classList.add('alert');
+    eBann.textContent   = '✗  INTERCEPT FAILED';
+    eBann.style.color       = '#ff2200';
+    eBann.style.textShadow  = '0 0 28px #ff0000';
+  }
+  eBann.style.display = 'block';
+}
+
+// ─── Animate loop ─────────────────────────────────────────────────────────────
+var prevTime = performance.now();
+
+function animate() {
+  requestAnimationFrame(animate);
+  orbit.update();
+
+  var now = performance.now();
+  var rawDt = Math.min((now - prevTime) / 1000, 0.05);
+  prevTime = now;
+
+  if (simRunning && drones.length > 0) {
+    var simSpd = parseFloat(document.getElementById('sSimSpd').value);
+    var dt = rawDt * simSpd;
+    elapsed += dt;
+
+    // Update all active drones
+    drones.forEach(function(d, di) {
+      if (!d.active) return;
+      d.update(dt);
+      droneTrails[di].record(d.position);
+      if (d.position.z > MISS_Z) {
+        d.active = false;   // escaped
+      }
+    });
+
+    var minDist = Infinity, maxLos = 0;
+
+    missiles.forEach(function(m, i) {
+      if (!m.active) return;
+
+      // Each missile tracks its own assigned drone
+      var targetDrone = drones[m.targetIdx];
+      if (!targetDrone || !targetDrone.active) { m.active = false; return; }
+
+      var nearestDist = m.position.distanceTo(targetDrone.position);
+      m.update(targetDrone.position, dt);
+      missTrails[i].record(m.position);
+      losLines[i].geo.setFromPoints([m.position.clone(), targetDrone.position.clone()]);
+
+      if (nearestDist < minDist) minDist = nearestDist;
+      if (m.losRateMag > maxLos) maxLos = m.losRateMag;
+
+      if (nearestDist < HIT_RADIUS) {
+        m.active = false;
+        targetDrone.active = false;
+        hits++;
+        explode(targetDrone.position);
+        eScor.textContent = hits + ' / ' + totalDrones;
+        if (hits >= totalDrones) { endSim(true); return; }
+        eStat.textContent = 'HIT ' + hits + '/' + totalDrones;
+      }
+      if (nearestDist > 110) m.active = false;
+    });
+
+    droneTrails.forEach(function(t){ t.rebuild(); });
+    missTrails.forEach(function(t){ t.rebuild(); });
+
+    // All drones gone (escaped or destroyed)
+    var allDronesGone = drones.every(function(d){ return !d.active; });
+    if (allDronesGone && simRunning) endSim(hits >= totalDrones);
+
+    // All missiles spent
+    if (simRunning && missiles.every(function(m){ return !m.active; })) endSim(hits >= totalDrones);
+
+    eDist.textContent = minDist < Infinity ? minDist.toFixed(2)+' m' : '--';
+    eLos.textContent  = maxLos.toFixed(3)+' rad/s';
+    eTime.textContent = elapsed.toFixed(1)+' s';
+  }
+
+  renderer.render(scene, camera);
+}
+
+// ─── Boot ─────────────────────────────────────────────────────────────────────
+document.getElementById('btnLaunch').addEventListener('click', launch);
+launch();
+animate();
+</script>
+</body>
+</html>
